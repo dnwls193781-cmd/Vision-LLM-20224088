@@ -1,0 +1,134 @@
+import cv2
+import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
+
+
+base_option = python.BaseOptions(model_asset_path="src/models/MediaPipe/hand_landmarker.task")  # 모델 경로 지정하는 옵션
+options = vision.HandLandmarkerOptions(base_options=base_option, num_hands=2)                   # 모델 경로와 최대 손 개수 지정
+hand_detector = vision.HandLandmarker.create_from_options(options)                              # 해당 옵션으로 손 검출하는 객체 생성
+connections = vision.HandLandmarksConnections.HAND_CONNECTIONS                                  # 각 landmark를 잇는 연결선 정보
+finger_tips = (4, 8, 12, 16, 20)                                                                # 손가락 끝 landmark의 index
+
+
+# [추가] 검지, 중지, 약지, 소지가 펴졌는지 True/False로 돌려줌
+def fingers_up(hand):
+    tips = [8, 12, 16, 20]   # 손가락 끝
+    pips = [6, 10, 14, 18]   # 손가락 가운데 관절
+    return [hand[t].y < hand[p].y for t, p in zip(tips, pips)]
+
+
+# [추가] 그림판 설정
+colors = [(0, 0, 255), (0, 255, 0), (255, 0, 0), (0, 255, 255)]  # 빨 초 파 노 (BGR)
+BOX_W, BOX_H = 160, 80          # 위쪽 색 상자 크기
+draw_color = colors[0]          # 처음 펜 색
+canvas = None                   # 그림이 쌓이는 투명 종이
+prev_pt = None                  # 직전 검지 끝 위치
+
+pipeline = (
+    "nvarguscamerasrc sensor-id=0 ! "
+    "video/x-raw(memory:NVMM), width=1280, height=720, framerate=30/1 ! "
+    "nvvidconv ! "
+    "video/x-raw, format=BGRx ! "
+    "videoconvert ! "
+    "video/x-raw, format=BGR ! "
+    "queue leaky=downstream max-size-buffers=1 ! "
+    "appsink drop=true max-buffers=1 sync=false"
+)
+
+cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
+
+while True:
+    ret, frame = cap.read()
+
+    if not ret:
+        break
+
+    # [수정] q: 종료 / c: 그림 전체 지우기
+    key = cv2.waitKey(1) & 0xFF
+    if key == ord("q"):
+        break
+    if key == ord("c") and canvas is not None:
+        canvas[:] = 0
+
+    # 이미지 반전 및 RGB로 색공간 변환 (전처리)
+    frame = cv2.flip(frame, 0)
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+    # [추가] 프레임 크기, 처음 한 번만 빈 캔버스 생성
+    h, w = frame.shape[:2]
+    if canvas is None:
+        canvas = frame.copy()
+        canvas[:] = 0
+
+    # 프레임 내 손 탐지
+    result = hand_detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
+
+    # ───────────── [추가] 그림판 ─────────────
+    # 위쪽 색 상자
+    for i, c in enumerate(colors):
+        cv2.rectangle(frame, (i * BOX_W, 0), (i * BOX_W + BOX_W - 10, BOX_H), c, -1)
+
+    mode = "-"
+
+    if result.hand_landmarks:
+        hand = result.hand_landmarks[0]                   # 첫 번째 손만 사용
+        x, y = int(hand[8].x * w), int(hand[8].y * h)     # 검지 끝 좌표
+        up = fingers_up(hand)
+
+        if up == [True, False, False, False]:             # 검지만 → 그리기
+            mode = "draw"
+            if prev_pt is not None:
+                cv2.line(canvas, prev_pt, (x, y), draw_color, 8)
+            prev_pt = (x, y)
+
+        elif up == [True, True, False, False]:            # 검지+중지 → 펜 들기 / 색 선택
+            mode = "select"
+            prev_pt = None
+            if y < BOX_H and x < len(colors) * BOX_W:
+                draw_color = colors[x // BOX_W]
+            cv2.circle(frame, (x, y), 12, draw_color, 2)
+
+        elif not any(up):                                 # 주먹 → 지우개
+            mode = "erase"
+            prev_pt = None
+            cx, cy = int(hand[9].x * w), int(hand[9].y * h)
+            cv2.circle(canvas, (cx, cy), 40, (0, 0, 0), -1)
+            cv2.circle(frame, (cx, cy), 40, (255, 255, 255), 2)
+
+        else:
+            prev_pt = None
+    else:
+        prev_pt = None
+
+    # 캔버스를 카메라 화면 위에 합치기
+    gray = cv2.cvtColor(canvas, cv2.COLOR_BGR2GRAY)
+    _, inv = cv2.threshold(gray, 10, 255, cv2.THRESH_BINARY_INV)
+    frame = cv2.bitwise_and(frame, frame, mask=inv)
+    frame = cv2.add(frame, canvas)
+    # ─────────────────────────────────────────
+
+    # 화면 좌측 상단에 텍스트 생성 (색 상자 아래로 위치 이동)
+    labels = ["Left" if hd[0].category_name == "Right" else "Right" for hd in result.handedness]
+    cv2.putText(frame, f"Hands: {len(result.hand_landmarks)}", (20, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,255,255), 2)
+    cv2.putText(frame, " / ".join(labels), (20, 155), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,255,255), 2)
+    cv2.putText(frame, f"Mode: {mode}", (20, 190), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0,255,255), 2)
+
+    # 탐지 결과의 각 손마다 선과 점 그리기
+    for hand in result.hand_landmarks:
+        points = [(int(p.x * w), int(p.y * h)) for p in hand]
+
+        # landmark를 연결하는 선 (skeleton) 그리기
+        for c in connections:
+            cv2.line(frame, points[c.start], points[c.end], (0,255,0), 2)
+
+        # 각 관절 (landmark)에 점 그리기 (손가락 끝은 빨간 점, 그 외에는 파란 점)
+        for i, point in enumerate(points):
+            color = (0,0,255) if i in finger_tips else (255,0,0)
+            cv2.circle(frame, point, 6 if i in finger_tips else 4, color, -1)
+
+    cv2.imshow("MediaPipe Hand Detection", frame)
+
+hand_detector.close()
+cap.release()
+cv2.destroyAllWindows()

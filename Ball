@@ -1,0 +1,18 @@
+    # 초록 공으로 지우기
+    blr = cv2.GaussianBlur(frame, (11, 11), 0)
+    lab = cv2.cvtColor(blr, cv2.COLOR_BGR2LAB)
+    mask = cv2.inRange(lab, green_lower, green_upper)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=2)
+    mask = cv2.dilate(mask, kernel, iterations=2)
+
+    contour_lst, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    if len(contour_lst) > 0:
+        contour = max(contour_lst, key=cv2.contourArea)
+        _, radius = cv2.minEnclosingCircle(contour)
+        M = cv2.moments(contour)
+
+        if M["m00"] != 0 and radius > 15:
+            center = (int(M["m10"] / M["m00"]), int(M["m01"] / M["m00"]))
+            cv2.circle(canvas, center, int(radius), (0, 0, 0), -1)
+            cv2.circle(frame, center, int(radius), (255, 0, 0), 2)

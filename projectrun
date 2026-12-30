@@ -1,0 +1,3 @@
+cd ~/vision-llm
+source .venv/bin/activate
+python ~/Documents/git/Vision-LLM-20224088/project.py

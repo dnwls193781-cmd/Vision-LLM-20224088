@@ -51,9 +51,10 @@ if not cap.isOpened():
     exit()
 
 
-# ===== STT, TTS (stttts.py 그대로) =====
-def speech_to_text():
-    subprocess.run(
+# ===== STT, TTS (stttts.py 활용) =====
+def start_recording():
+    # Popen: 녹음을 시작만 하고 바로 다음 줄로 넘어감 (그동안 카메라 화면 계속 보여주기)
+    return subprocess.Popen(
         [
             "pasuspender", "--",
             "arecord",
@@ -63,10 +64,11 @@ def speech_to_text():
             "-c", "1",
             "-d", str(RECORD_SECONDS),
             AUDIO_FILE,
-        ],
-        check=True,
+        ]
     )
 
+
+def speech_to_text():
     result = subprocess.run(
         [
             WHISPER_PATH,
@@ -163,10 +165,25 @@ def check_outing():
         text_to_speech(f"잠깐만요! {to_korean(missing)} 안 챙기셨습니다.")
 
 
-# ===== 메인: 계속 듣기 =====
+# ===== 메인: 카메라 화면 보여주면서 계속 듣기 =====
 text_to_speech("외출 도우미를 시작합니다.")
 
+recording = None
+
 while True:
+    detect_objects()                       # 카메라 화면 계속 보여주기
+
+    if cv2.waitKey(1) & 0xFF == ord("q"):
+        break
+
+    if recording is None:
+        recording = start_recording()      # 5초 녹음 시작
+        continue
+
+    if recording.poll() is None:           # 아직 녹음 중이면 화면만 계속 보여주기
+        continue
+
+    recording = None                       # 녹음이 끝났으면 글자로 바꾸기
     text = speech_to_text().replace(" ", "")     # "다녀 올게"도 알아듣게 띄어쓰기 제거
     if text == "":
         continue
@@ -196,5 +213,7 @@ while True:
         text_to_speech("외출 도우미를 종료합니다.")
         break
 
+if recording is not None:
+    recording.wait()
 cap.release()
 cv2.destroyAllWindows()

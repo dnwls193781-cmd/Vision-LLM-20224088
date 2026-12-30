@@ -1,0 +1,283 @@
+# 외출 소지품 체크 도우미
+
+Jetson Orin Nano에서 **카메라(YOLO) + 마이크(Whisper STT) + 스피커(Piper TTS)**로 만든 음성 도우미예요.
+"다녀올게"라고 말하면 카메라로 챙긴 물건을 확인하고, 빠진 물건이 있으면 음성으로 알려 줘요.
+
+## 1. 기능
+
+| 이렇게 말하면 | 이렇게 동작해요 |
+|---|---|
+| "다녀올게" (다녀오겠습니다, 나갈게) | 3초 동안 카메라로 확인 → 빠진 물건 알려 주기 |
+| "목록에 노트북 추가해줘" | 챙길 목록에 추가 |
+| "우산 삭제해줘" (빼줘) | 챙길 목록에서 삭제 |
+| "목록 알려줘" | 지금 챙길 물건 읽어 주기 |
+| "종료" | 프로그램 끄기 |
+
+- 빠진 물건이 있을 때: **"잠깐만요! 우산 안 챙기셨습니다."**
+- 다 챙겼을 때: **"모두 챙기셨어요. 잘 다녀오세요!"**
+- 그 밖의 말은 무시해요.
+- 처음 목록은 휴대폰, 가방, 우산이에요. 목록은 저장하지 않아서 실행할 때마다 처음 목록으로 시작해요.
+
+## 2. 챙길 수 있는 물건 (YOLO COCO 클래스)
+
+휴대폰, 가방, 우산, 핸드백, 노트북, 책, 물병, 텀블러, 캐리어, 마우스, 키보드, 리모컨, 시계, 넥타이
+("핸드폰"이라고 말해도 휴대폰으로 알아들어요. 열쇠, 지갑은 COCO에 없어서 안 돼요.)
+
+## 3. 실행 방법
+
+```bash
+cd ~/vision-llm
+source .venv/bin/activate
+python outing_helper.py
+```
+
+1. "외출 도우미를 시작합니다."가 나오면 준비 완료예요.
+2. 그 뒤로는 5초씩 계속 녹음하면서 듣고 있어요. 말이 잘리면 한 번 더 말하세요.
+3. "다녀올게"라고 말한 뒤 "챙긴 물건을 카메라에 보여주세요."가 나오면 3초 안에 물건을 카메라에 보여 주세요.
+4. 끌 때는 "종료"라고 말하거나 터미널에서 **Ctrl + C**를 누르세요.
+
+## 4. 동작 흐름
+
+```
+실행 → YOLO, 카메라 준비 → "외출 도우미를 시작합니다."
+  ↓
+[반복] 5초 녹음(arecord) → Whisper로 글자 변환
+  ├─ "다녀올게" → 3초 동안 YOLO로 보인 물건 모으기 → 목록과 비교 → TTS로 결과
+  ├─ "추가"     → 목록에 넣기 → TTS
+  ├─ "삭제/빼"  → 목록에서 빼기 → TTS
+  ├─ "목록"     → 목록 읽어 주기
+  ├─ "종료"     → 끝내기
+  └─ 그 밖의 말 → 무시
+```
+
+## 5. 코드 구성 (배운 코드에서 가져온 부분)
+
+| 부분 | 하는 일 | 가져온 곳 |
+|---|---|---|
+| 설정 | 모델·마이크·파일 경로 | `stttts.py`, `yolo_detection.py` |
+| YOLO, 카메라 | GStreamer 파이프라인, `model.to("cuda")` | `yolo_detection.py` |
+| `speech_to_text()` | arecord로 녹음 → Whisper로 변환 | `stttts.py` |
+| `text_to_speech()` | Piper로 음성 만들기 → aplay로 재생 | `stttts.py` |
+| `detect_objects()` | 한 프레임 YOLO 탐지 → 클래스 이름 리스트 | 6장 `objects` 만드는 코드 |
+| `find_items()` | 들은 말에서 물건 이름 찾기 | 새로 작성 |
+| `check_outing()` | 3초 동안 보인 물건 모아서 목록과 비교 | 새로 작성 |
+| 메인 반복문 | 계속 듣고 명령에 맞게 처리 | 새로 작성 |
+
+핵심 비교 로직: **목록에 있는데 3초 동안 한 번도 안 보인 물건 = 안 챙긴 물건**
+
+## 6. 문제 해결
+
+| 증상 | 해결 |
+|---|---|
+| `카메라를 열 수 없습니다.` | 카메라를 쓰는 다른 프로그램 끄기 → `sudo systemctl restart nvargus-daemon` |
+| arecord 에러 (`CalledProcessError`) | `arecord -l`로 마이크 번호 확인 → `MIC_DEVICE` 수정, `mkdir -p src/audio` |
+| 소리가 안 나요 | 스피커 연결·볼륨 확인, `aplay src/audio/response.wav`로 테스트 |
+| 말을 못 알아들어요 | 마이크 가까이에서 또박또박, `RECORD_SECONDS`를 늘리기 |
+| 물건을 못 찾아요 | 물건을 카메라 가까이, 밝은 곳에서 보여 주기 |
+
+참고: 파일 하나에서 듣기와 카메라를 같이 하기 때문에 카메라 화면은 검사하는 3초 동안만 움직이고, 듣는 동안에는 멈춰 있어요.
+
+## 7. 전체 코드 (`outing_helper.py`)
+
+```python
+# 외출 소지품 체크 도우미 (yolo_detection.py + stttts.py + 6장 JSON 코드 활용)
+from ultralytics import YOLO
+import subprocess
+import cv2
+import time
+
+
+# ===== 설정 =====
+YOLO_MODEL_PATH = "src/models/YOLO/yolo11n.pt"
+MIC_DEVICE = "plughw:0,0"
+AUDIO_FILE = "src/audio/input.wav"
+WHISPER_PATH = "whisper.cpp/build-cpu/bin/whisper-cli"
+WHISPER_MODEL = "whisper.cpp/models/ggml-base.bin"
+RECORD_SECONDS = 5
+PIPER_PYTHON = ".piper_venv/bin/python"
+PIPER_MODEL = "src/models/Piper/ko_KR-kss-medium.onnx"
+OUTPUT_FILE = "src/audio/response.wav"
+CHECK_SECONDS = 3      # 카메라로 확인하는 시간(초)
+
+# 챙길 수 있는 물건 (COCO 클래스 영어 이름 -> 한국어 이름)
+ITEMS = {
+    "cell phone": "휴대폰", "backpack": "가방", "umbrella": "우산",
+    "handbag": "핸드백", "laptop": "노트북", "book": "책", "bottle": "물병",
+    "cup": "텀블러", "suitcase": "캐리어", "mouse": "마우스",
+    "keyboard": "키보드", "remote": "리모컨", "clock": "시계", "tie": "넥타이",
+}
+
+# 처음 챙길 목록 (실행할 때마다 이걸로 시작)
+checklist = ["cell phone", "backpack", "umbrella"]
+
+
+# ===== YOLO, 카메라 (yolo_detection.py 그대로) =====
+model = YOLO(YOLO_MODEL_PATH)
+model.to("cuda")
+
+pipeline = (
+    "nvarguscamerasrc sensor-id=0 ! "
+    "video/x-raw(memory:NVMM), width=1280, height=720, framerate=30/1 ! "
+    "nvvidconv ! "
+    "video/x-raw, format=BGRx ! "
+    "videoconvert ! "
+    "video/x-raw, format=BGR ! "
+    "queue leaky=downstream max-size-buffers=1 ! "
+    "appsink drop=true max-buffers=1 sync=false"
+)
+
+cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
+
+if not cap.isOpened():
+    print("카메라를 열 수 없습니다.")
+    exit()
+
+
+# ===== STT, TTS (stttts.py 그대로) =====
+def speech_to_text():
+    subprocess.run(
+        [
+            "pasuspender", "--",
+            "arecord",
+            "-D", MIC_DEVICE,
+            "-f", "S16_LE",
+            "-r", "16000",
+            "-c", "1",
+            "-d", str(RECORD_SECONDS),
+            AUDIO_FILE,
+        ],
+        check=True,
+    )
+
+    result = subprocess.run(
+        [
+            WHISPER_PATH,
+            "-m", WHISPER_MODEL,
+            "-f", AUDIO_FILE,
+            "-l", "ko",
+            "--no-timestamps",
+        ],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+
+    return result.stdout.strip()
+
+
+def text_to_speech(text):
+    print("말하기:", text)
+    subprocess.run(
+        [
+            PIPER_PYTHON,
+            "-m", "piper",
+            "-m", PIPER_MODEL,
+            "-f", OUTPUT_FILE,
+            "--", text,
+        ],
+        check=True,
+    )
+
+    subprocess.run(["aplay", OUTPUT_FILE], check=True)
+
+
+# ===== 카메라로 지금 보이는 물건 찾기 (6장 objects 만드는 코드 활용) =====
+def detect_objects():
+    ret, frame = cap.read()
+    if not ret:
+        return []
+
+    results = model.predict(
+        source=frame,
+        conf=0.25,
+        iou=0.5,
+        verbose=False,
+    )
+
+    result = results[0]
+
+    output_frame = result.plot()
+    cv2.imshow("Outing Helper", output_frame)
+    cv2.waitKey(1)
+
+    objects = []
+    for box in result.boxes:
+        class_id = int(box.cls[0].item())
+        objects.append(result.names[class_id])
+
+    return objects
+
+
+# ===== 말 속에서 물건 이름 찾기 =====
+def find_items(text):
+    text = text.replace("핸드폰", "휴대폰")     # 핸드폰이라고 해도 휴대폰으로
+    found = []
+    for eng, kor in ITEMS.items():
+        if kor in text:
+            found.append(eng)
+    return found
+
+
+def to_korean(eng_list):
+    names = []
+    for eng in eng_list:
+        names.append(ITEMS[eng])
+    return ", ".join(names)
+
+
+# ===== 외출 검사 =====
+def check_outing():
+    text_to_speech("챙긴 물건을 카메라에 보여주세요.")
+
+    seen = []
+    start_time = time.time()
+    while time.time() - start_time < CHECK_SECONDS:     # 3초 동안 보인 물건 모으기
+        seen = seen + detect_objects()
+
+    missing = []
+    for item in checklist:
+        if item not in seen:
+            missing.append(item)
+
+    if len(missing) == 0:
+        text_to_speech("모두 챙기셨어요. 잘 다녀오세요!")
+    else:
+        text_to_speech(f"잠깐만요! {to_korean(missing)} 안 챙기셨습니다.")
+
+
+# ===== 메인: 계속 듣기 =====
+text_to_speech("외출 도우미를 시작합니다.")
+
+while True:
+    text = speech_to_text().replace(" ", "")     # "다녀 올게"도 알아듣게 띄어쓰기 제거
+    if text == "":
+        continue
+    print("들은 말:", text)
+
+    items = find_items(text)
+
+    if "다녀올" in text or "다녀오겠" in text or "나갈게" in text:
+        check_outing()
+
+    elif "추가" in text and len(items) > 0:
+        for item in items:
+            if item not in checklist:
+                checklist.append(item)
+        text_to_speech(f"{to_korean(items)} 목록에 추가했어요.")
+
+    elif ("삭제" in text or "빼" in text) and len(items) > 0:
+        for item in items:
+            if item in checklist:
+                checklist.remove(item)
+        text_to_speech(f"{to_korean(items)} 목록에서 삭제했어요.")
+
+    elif "목록" in text:
+        text_to_speech(f"챙길 물건은 {to_korean(checklist)} 입니다.")
+
+    elif "종료" in text:
+        text_to_speech("외출 도우미를 종료합니다.")
+        break
+
+cap.release()
+cv2.destroyAllWindows()
+```
